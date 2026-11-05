@@ -16,7 +16,72 @@ Consider a machine that runs healthy for two thirds of its life and then fails. 
 
 The operational question is different. A detector that flags a failing bearing three hours before it seizes is correct, and no maintenance planner can use it. Three hours is not enough time to schedule a crew, order a part, or arrange downtime. A detector that warns four days ahead, even at the cost of a few more false alarms, is the better instrument, and no accuracy-style metric will ever say so.
 
-So every result below reports **lead time** first, meaning how many hours of warning the detector gave before the fault began, with **false alarms per week** beside it. That pair is the trade a planner has to make, and putting them together forces the comparison to be honest.
+That was the argument this study set out to make, and measuring it turned out to be harder than arguing for it. The lead-time figures this README used to report were not valid, and they have been withdrawn rather than restated. What remains is a comparison on alarm volume and on transient rejection, where all three detectors are scored identically. The reasoning and the defect are both written up under [Known defects](#known-defects), because the mistake is more instructive than the number was.
+
+---
+
+## Known defects
+
+These are defects in the evaluator, not caveats about the data. They were
+found while writing up the study and are listed here because the numbers
+above were published before they were noticed.
+
+**Lead time is computed without a pre-fault window.** `evaluate()` takes the
+first sustained alarm anywhere in the recording and subtracts its index from
+the fault onset:
+
+```python
+alarm_at  = _first_sustained(flags, consecutive)          # evaluate.py:105
+lead_time = (onset - alarm_at) * HOURS_PER_SAMPLE         # evaluate.py:112
+```
+
+Nothing restricts the search to the period approaching the fault. An alarm
+that fires early for an unrelated reason is scored as a long early warning,
+and the same alarm is also counted in the false-alarm total. The mechanism
+that produced the `+226 h` figure is the mechanism that produced `5.9`
+alarms per week, so the two cannot be read independently. No corrected value
+can be recovered without changing the evaluator, so the column is withdrawn
+rather than adjusted.
+
+**Detection status ignores whether a fault exists.** Line 107 computes a
+fault-aware status and line 130 does not use it:
+
+```python
+detected = alarm_at is not None and (not faulty.any() or alarm_at >= 0)  # 107
+...
+detected=alarm_at is not None,                                          # 130
+```
+
+`results/per_machine.csv` consequently records the healthy control machine
+`pump-03 healthy` with `detected=True` for all three detectors. On a machine
+with no fault, an alarm is a false alarm, not a detection. Any faults-found
+tally built on this field counts the control machine as a success.
+
+**False alarms per week counts samples, not events.** Line 122 sums a boolean
+array:
+
+```python
+before_onset = int((flags[:onset]).sum())                 # evaluate.py:122
+```
+
+One alarm that stays above the threshold for six samples contributes six.
+Recomputing per alarm event with this repository's own pipeline, at
+`TRAIN_FRACTION = 0.35`, gives:
+
+| Detector | Flagged samples / week | Alarm events / week | Ratio |
+|---|---:|---:|---:|
+| EWMA control chart | 5.86 | 0.50 | 11.7x |
+| Rolling z-score | 13.32 | 3.23 | 4.1x |
+| Isolation Forest | 10.83 | 3.04 | 3.6x |
+
+The sample column reproduces `results/leaderboard.csv` exactly, which is how
+the recomputation was checked. The ratio is not constant across detectors, so
+the margin between methods depends on which definition is used: EWMA is 1.8x
+quieter than Isolation Forest by sample and 6.1x quieter by event. The table
+above reports samples, matching what the code computes.
+
+None of the three is fixed in the code yet. They are recorded here so the
+published figures can be read with the right amount of trust.
 
 ---
 
@@ -54,21 +119,21 @@ The data is simulated rather than taken from a public run-to-failure dataset, an
 
 ## Results
 
-| Detector | Faults found | Mean lead time | Precision | Recall | False alarms / week | Transients flagged |
-|---|---:|---:|---:|---:|---:|---:|
-| **EWMA control chart** | **4/4** | **+226 h** | 0.79 | 0.57 | **5.9** | **0** |
-| Rolling z-score | 4/4 | −87 h | 0.76 | 0.50 | 13.3 | 22 |
-| Isolation Forest | 3/4 | −90 h | 0.55 | 0.02 | 10.8 | 16 |
+| Detector | Precision | Recall | Flagged samples / week | Transients flagged |
+|---|---:|---:|---:|---:|
+| **EWMA control chart** | 0.79 | 0.57 | **5.9** | **0** |
+| Rolling z-score | 0.76 | 0.50 | 13.3 | 22 |
+| Isolation Forest | 0.55 | 0.02 | 10.8 | 16 |
 
-Positive lead time means the alarm arrived before the fault began. Negative means it fired that many hours into the failure, when the machine was already degrading.
+Two columns that earlier versions of this table carried have been removed. Mean lead time is withdrawn because the evaluator cannot compute it correctly, and the faults-found column is withdrawn because the detection status it came from counts any alarm as a detection, including on the healthy control machine. Both are described under [Known defects](#known-defects).
 
-Mean lead time is averaged over the faults each detector caught. Isolation Forest missed the mild bearing fault on pump-02 entirely, so its −90 h covers three machines, not four.
+Flagged samples per week counts individual samples above the threshold during the healthy period, not distinct alarm events, so it is a measure of alarm volume rather than of how often an operator would be interrupted. The column name says samples for that reason.
 
-EWMA gives about nine days of warning. The other two respond only once degradation is well under way, by which point the vibration is obvious without a monitor at all.
+Isolation Forest never detected the mild bearing fault on pump-02: its recall of 0.02 shows it is firing on transients rather than on degradation. That much is visible in the precision and recall columns, which are computed per scored sample against the known fault label and do not depend on the withdrawn metrics.
 
-### Why the simplest method wins
+### Why EWMA suits this problem
 
-The result looks surprising until you line the method up against the problem.
+On alarm volume and transient rejection EWMA comes out ahead, and the reason is specific enough to be worth stating. It is not a general claim that simple methods beat learned ones.
 
 A developing bearing fault is a small persistent shift buried in noise, alongside occasional disturbances that must be ignored. That is the exact shape EWMA was built for, so it wins for the reason it was designed.
 
