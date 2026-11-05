@@ -11,8 +11,15 @@ crew, orders a part, or plans downtime in three hours. One that warns four days
 early with a few more false alarms is the better tool, and no accuracy-style
 metric will ever say so.
 
-So every detector is reported with lead time first, and false alarms per week
-alongside it, because that trade is the actual decision.
+Lead time turned out not to be measurable with this evaluator: the search for
+the first sustained alarm is not bounded to a pre-fault window, so an alarm
+raised early for an unrelated reason scores as a long early warning. The figure
+is still computed here and recorded per machine, but the README withdraws it
+from the reported results rather than presenting a number that cannot be
+defended. See the Known defects section there.
+
+Precision and recall are averaged over faulty machines only; false alarms per
+week and flagged transients cover the whole fleet, healthy control included.
 """
 
 from __future__ import annotations
@@ -157,8 +164,15 @@ def leaderboard(evaluations: list[Evaluation]) -> pd.DataFrame:
             "detector": name,
             "faults_detected": f"{sum(1 for e in with_fault if e.detected)}/{len(with_fault)}",
             "mean_lead_time_h": round(float(np.mean(leads)), 1) if leads else None,
-            "mean_precision": round(float(np.mean([e.precision for e in subset])), 3),
-            "mean_recall": round(float(np.mean([e.recall for e in subset])), 3),
+            # Averaged over faulty machines only. On a healthy machine there
+            # is nothing to detect, so precision and recall are reported as 0.0
+            # rather than undefined, and averaging those zeros in understates
+            # every detector. False alarms below keep the whole fleet, because
+            # the healthy machine is precisely where a false alarm counts.
+            "mean_precision": round(float(np.mean([e.precision for e in with_fault])), 3)
+            if with_fault else None,
+            "mean_recall": round(float(np.mean([e.recall for e in with_fault])), 3)
+            if with_fault else None,
             "false_alarms/week": round(float(np.mean([e.false_alarms_per_week for e in subset])), 2),
             "transients_flagged": sum(e.flagged_transients for e in subset),
         })

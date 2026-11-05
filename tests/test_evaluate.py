@@ -125,3 +125,31 @@ def test_leaderboard_counts_missed_faults_in_the_denominator():
     row = leaderboard(evaluations).iloc[0]
     assert row["faults_detected"] == "1/2"
     assert row["mean_lead_time_h"] == pytest.approx(30 * HOURS_PER_SAMPLE)
+
+
+def test_leaderboard_excludes_healthy_machines_from_precision_and_recall():
+    # A healthy machine has no fault to find, so evaluate() reports precision
+    # and recall as 0.0. Averaging that in dragged every detector's figures
+    # down: EWMA's recall across the real fleet read 0.57 instead of 0.71.
+    n, onset = 200, 100
+    caught = np.zeros(n)
+    caught[onset:] = 10.0
+    evaluations = [
+        evaluate("d", "faulty", caught, truth_frame(n, onset), threshold=5.0),
+        evaluate("d", "healthy", np.zeros(n), truth_frame(n), threshold=5.0),
+    ]
+    faulty_only = evaluations[0]
+    row = leaderboard(evaluations).iloc[0]
+
+    assert row["mean_recall"] == pytest.approx(round(faulty_only.recall, 3))
+    assert row["mean_precision"] == pytest.approx(round(faulty_only.precision, 3))
+    # The healthy machine still counts where a false alarm is meaningful.
+    assert row["faults_detected"] == "1/1"
+
+
+def test_leaderboard_reports_none_when_no_machine_has_a_fault():
+    n = 120
+    evaluations = [evaluate("d", "healthy", np.zeros(n), truth_frame(n), threshold=5.0)]
+    row = leaderboard(evaluations).iloc[0]
+    assert row["mean_precision"] is None
+    assert row["mean_recall"] is None

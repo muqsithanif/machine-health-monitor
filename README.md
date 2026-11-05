@@ -121,15 +121,19 @@ The data is simulated rather than taken from a public run-to-failure dataset, an
 
 | Detector | Precision | Recall | Flagged samples / week | Transients flagged |
 |---|---:|---:|---:|---:|
-| **EWMA control chart** | 0.79 | 0.57 | **5.9** | **0** |
-| Rolling z-score | 0.76 | 0.50 | 13.3 | 22 |
-| Isolation Forest | 0.55 | 0.02 | 10.8 | 16 |
+| **EWMA control chart** | **0.99** | **0.71** | **5.9** | **0** |
+| Rolling z-score | 0.95 | 0.63 | 13.3 | 22 |
+| Isolation Forest | 0.68 | 0.02 | 10.8 | 16 |
+
+Precision and recall are averaged over the four machines that develop a fault. The healthy control is excluded from those two columns because it has nothing to detect, so its precision and recall are reported as zero rather than as undefined, and averaging them in understates every detector. The last two columns do include the healthy machine, since that is precisely where a false alarm is worth counting.
 
 Two columns that earlier versions of this table carried have been removed. Mean lead time is withdrawn because the evaluator cannot compute it correctly, and the faults-found column is withdrawn because the detection status it came from counts any alarm as a detection, including on the healthy control machine. Both are described under [Known defects](#known-defects).
 
+An earlier version of this table reported 0.79 and 0.57 for EWMA. Those figures averaged the healthy control in, and the aggregation has since been corrected in `leaderboard()`.
+
 Flagged samples per week counts individual samples above the threshold during the healthy period, not distinct alarm events, so it is a measure of alarm volume rather than of how often an operator would be interrupted. The column name says samples for that reason.
 
-Isolation Forest never detected the mild bearing fault on pump-02: its recall of 0.02 shows it is firing on transients rather than on degradation. That much is visible in the precision and recall columns, which are computed per scored sample against the known fault label and do not depend on the withdrawn metrics.
+Isolation Forest raised no sustained alarm on the mild bearing fault on pump-02, though a few individual samples there did cross the threshold, giving it a recall of 0.007 on that machine. Its fleet recall of 0.02 shows it is firing on transients rather than tracking degradation. That much is visible in the precision and recall columns, which are computed per scored sample against the known fault label and do not depend on the withdrawn metrics.
 
 ### Why EWMA suits this problem
 
