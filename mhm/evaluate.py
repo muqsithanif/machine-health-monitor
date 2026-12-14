@@ -1,25 +1,14 @@
-"""Scoring detectors the way a maintenance department would.
+"""Score detectors by how long a developing fault goes unnoticed.
 
-Accuracy is the wrong measure here and it is worth being explicit about why. In
-a run that is healthy for two thirds of its length, a detector that never fires
-scores about 65% accuracy and is completely useless. Precision and recall are
-better but still miss the point.
+Accuracy is not used. In a run that is healthy for 60 % of its length, a
+detector that never fires is right 60 % of the time and finds nothing.
 
-**Lead time is the point.** A detector that flags a bearing three hours before
-seizure is technically correct and operationally worthless — nobody schedules a
-crew, orders a part, or plans downtime in three hours. One that warns four days
-early with a few more false alarms is the better tool, and no accuracy-style
-metric will ever say so.
+The simulated sensors carry no trace of a fault before its onset, so an alarm
+raised earlier cannot be a warning. It is a false alarm. The measure is
+therefore the detection delay: the time from fault onset to the alarm.
 
-Lead time turned out not to be measurable with this evaluator: the search for
-the first sustained alarm is not bounded to a pre-fault window, so an alarm
-raised early for an unrelated reason scores as a long early warning. The figure
-is still computed here and recorded per machine, but the README withdraws it
-from the reported results rather than presenting a number that cannot be
-defended. See the Known defects section there.
-
-Precision and recall are averaged over faulty machines only; false alarms per
-week and flagged transients cover the whole fleet, healthy control included.
+Everything is scored after the commissioning window, because the alarm
+threshold was taken from that window.
 """
 
 from __future__ import annotations
@@ -31,30 +20,42 @@ import pandas as pd
 
 from mhm.simulate import HOURS_PER_SAMPLE
 
+DETECTED = "detected"
+MISSED = "missed"
+ALREADY_IN_ALARM = "in alarm before fault"
+NO_FAULT = "no fault"
+
 
 @dataclass(frozen=True)
 class Evaluation:
     detector: str
     machine: str
     threshold: float
-    has_fault: bool
-    detected: bool
-    lead_time_hours: float | None      # before fault onset ... None if missed
-    precision: float
-    recall: float
-    false_alarms_before_onset: int
-    false_alarms_per_week: float
+    outcome: str
+    delay_hours: float | None          # onset to alarm; None unless detected
+    precision: float | None            # None on a machine without a fault
+    recall: float | None
+    false_alarms: int                  # sustained alarms on a healthy machine
+    healthy_weeks: float
     flagged_transients: int
 
+    @property
+    def has_fault(self) -> bool:
+        return self.outcome != NO_FAULT
+
     def as_row(self) -> dict:
+        def r(value, digits):
+            return None if value is None else round(value, digits)
+
         return {
             "detector": self.detector,
             "machine": self.machine,
-            "detected": self.detected,
-            "lead_time_h": round(self.lead_time_hours, 1) if self.lead_time_hours is not None else None,
-            "precision": round(self.precision, 3),
-            "recall": round(self.recall, 3),
-            "false_alarms/week": round(self.false_alarms_per_week, 2),
+            "outcome": self.outcome,
+            "delay_h": r(self.delay_hours, 1),
+            "precision": r(self.precision, 3),
+            "recall": r(self.recall, 3),
+            "false_alarms": self.false_alarms,
+            "healthy_weeks": r(self.healthy_weeks, 2),
             "flagged_transients": self.flagged_transients,
         }
 
@@ -62,8 +63,8 @@ class Evaluation:
 def threshold_from_healthy(scores: np.ndarray, healthy_fraction: float, quantile: float = 0.995) -> float:
     """Set the alarm level from the commissioning period alone.
 
-    Choosing it from the whole run — including the failure — would be tuning on
-    the answer, and every detector would look better than it is.
+    Choosing it from the whole run, including the failure, would be tuning on
+    the answer.
     """
     cut = max(10, int(len(scores) * healthy_fraction))
     window = scores[:cut]
@@ -73,22 +74,14 @@ def threshold_from_healthy(scores: np.ndarray, healthy_fraction: float, quantile
     return float(np.quantile(window, quantile))
 
 
-def _first_sustained(flags: np.ndarray, consecutive: int) -> int | None:
-    """Index where `consecutive` flags first occur in a row.
+def sustained_runs(flags: np.ndarray, consecutive: int) -> list[tuple[int, int]]:
+    """(first, last) index of every run of at least `consecutive` flags.
 
-    Requiring persistence is what separates a fault from a transient. A single
-    sample over the line is noise; six in a row is a machine changing.
+    A single sample over the line is noise; several in a row are an alarm.
     """
-    if consecutive <= 1:
-        hits = np.flatnonzero(flags)
-        return int(hits[0]) if hits.size else None
-
-    run = 0
-    for i, flag in enumerate(flags):
-        run = run + 1 if flag else 0
-        if run >= consecutive:
-            return i - consecutive + 1
-    return None
+    edges = np.diff(np.concatenate(([0], np.asarray(flags).astype(int), [0])))
+    starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1) - 1
+    return [(int(a), int(b)) for a, b in zip(starts, ends) if b - a + 1 >= consecutive]
 
 
 def evaluate(
@@ -98,82 +91,101 @@ def evaluate(
     truth: pd.DataFrame,
     threshold: float,
     consecutive: int = 6,
+    commissioning: int = 0,
 ) -> Evaluation:
+    """`commissioning` is the number of leading samples used to fit the detector."""
     faulty = truth["faulty"].to_numpy()
     transient = truth["is_transient"].to_numpy()
+    n = len(faulty)
+    onset = int(np.argmax(faulty)) if faulty.any() else n
 
-    # NaN means the row could not be scored — the rolling windows had not
-    # filled yet. Treating it as zero would silently count the warm-up as
-    # "confirmed healthy"; treating it as a flag would invent an early alarm.
+    # NaN means the rolling windows had not filled yet. Such rows are neither
+    # flagged nor counted as healthy.
     scored = ~np.isnan(scores)
-    flags = np.zeros(len(scores), dtype=bool)
+    scored[:commissioning] = False
+    flags = np.zeros(n, dtype=bool)
     flags[scored] = scores[scored] >= threshold
 
-    onset = int(np.argmax(faulty)) if faulty.any() else len(faulty)
-    alarm_at = _first_sustained(flags, consecutive)
+    runs = sustained_runs(flags, consecutive)
+    false_alarms = sum(1 for start, _ in runs if start < onset)
 
-    lead_time = None
-    if faulty.any() and alarm_at is not None:
-        # Positive means the alarm came before onset; the usual case is a
-        # negative value, meaning it fired that many hours into the fault.
-        lead_time = (onset - alarm_at) * HOURS_PER_SAMPLE
-
-    # Confusion counts only over rows that were actually scored.
-    tp = int((flags & faulty & scored).sum())
-    fp = int((flags & ~faulty & scored).sum())
-    fn = int((~flags & faulty & scored).sum())
-
-    precision = tp / (tp + fp) if (tp + fp) else 0.0
-    recall = tp / (tp + fn) if (tp + fn) else 0.0
-
-    before_onset = int((flags[:onset]).sum())
-    scored_before = int(scored[:onset].sum())
-    weeks = max(scored_before * HOURS_PER_SAMPLE / (24 * 7), 1e-6)
+    outcome, delay, precision, recall = NO_FAULT, None, None, None
+    if faulty.any():
+        after = [start for start, _ in runs if start >= onset]
+        if any(start < onset <= end for start, end in runs):
+            outcome = ALREADY_IN_ALARM
+        elif after:
+            # The alarm is raised by the last of the required samples, not the first.
+            outcome = DETECTED
+            delay = (after[0] + consecutive - 1 - onset) * HOURS_PER_SAMPLE
+        else:
+            outcome = MISSED
+        tp = int((flags & faulty).sum())
+        fp = int((flags & ~faulty).sum())
+        fn = int((~flags & faulty & scored).sum())
+        precision = tp / (tp + fp) if (tp + fp) else 0.0
+        recall = tp / (tp + fn) if (tp + fn) else 0.0
 
     return Evaluation(
         detector=detector_name,
         machine=machine,
         threshold=threshold,
-        has_fault=bool(faulty.any()),
-        detected=alarm_at is not None,
-        lead_time_hours=lead_time,
+        outcome=outcome,
+        delay_hours=delay,
         precision=precision,
         recall=recall,
-        false_alarms_before_onset=before_onset,
-        false_alarms_per_week=before_onset / weeks,
+        false_alarms=false_alarms,
+        healthy_weeks=int(scored[:onset].sum()) * HOURS_PER_SAMPLE / (24 * 7),
         flagged_transients=int((flags & transient & ~faulty).sum()),
     )
 
 
 def summarise(evaluations: list[Evaluation]) -> pd.DataFrame:
-    df = pd.DataFrame([e.as_row() for e in evaluations])
-    return df.sort_values(["machine", "detector"]).reset_index(drop=True)
+    return pd.DataFrame([e.as_row() for e in evaluations])
+
+
+def _median(values) -> float | None:
+    values = [v for v in values if v is not None]
+    return round(float(np.median(values)), 1) if values else None
 
 
 def leaderboard(evaluations: list[Evaluation]) -> pd.DataFrame:
-    """Per-detector averages across the fleet, ordered by what matters."""
+    """One row per detector, over every machine and replicate."""
     rows = []
     for name in dict.fromkeys(e.detector for e in evaluations):
         subset = [e for e in evaluations if e.detector == name]
-        # The denominator is every machine that develops a fault. Filtering on
-        # lead time instead would drop the faults a detector missed and report
-        # a miss as a clean sweep.
-        with_fault = [e for e in subset if e.has_fault]
-        leads = [e.lead_time_hours for e in with_fault if e.lead_time_hours is not None]
+        faults = [e for e in subset if e.has_fault]
+        weeks = sum(e.healthy_weeks for e in subset)
         rows.append({
             "detector": name,
-            "faults_detected": f"{sum(1 for e in with_fault if e.detected)}/{len(with_fault)}",
-            "mean_lead_time_h": round(float(np.mean(leads)), 1) if leads else None,
-            # Averaged over faulty machines only. On a healthy machine there
-            # is nothing to detect, so precision and recall are reported as 0.0
-            # rather than undefined, and averaging those zeros in understates
-            # every detector. False alarms below keep the whole fleet, because
-            # the healthy machine is precisely where a false alarm counts.
-            "mean_precision": round(float(np.mean([e.precision for e in with_fault])), 3)
-            if with_fault else None,
-            "mean_recall": round(float(np.mean([e.recall for e in with_fault])), 3)
-            if with_fault else None,
-            "false_alarms/week": round(float(np.mean([e.false_alarms_per_week for e in subset])), 2),
+            "faults": len(faults),
+            "detected": sum(e.outcome == DETECTED for e in faults),
+            "in_alarm_before_fault": sum(e.outcome == ALREADY_IN_ALARM for e in faults),
+            "missed": sum(e.outcome == MISSED for e in faults),
+            "median_delay_h": _median(e.delay_hours for e in faults),
+            "mean_precision": round(float(np.mean([e.precision for e in faults])), 3) if faults else None,
+            "mean_recall": round(float(np.mean([e.recall for e in faults])), 3) if faults else None,
+            "false_alarms_per_week": round(sum(e.false_alarms for e in subset) / weeks, 2) if weeks else None,
             "transients_flagged": sum(e.flagged_transients for e in subset),
         })
-    return pd.DataFrame(rows).sort_values("mean_lead_time_h", ascending=False).reset_index(drop=True)
+    return pd.DataFrame(rows)
+
+
+def by_machine(evaluations: list[Evaluation]) -> pd.DataFrame:
+    """Detections and median delay for each kind of fault."""
+    rows = []
+    for det, machine in dict.fromkeys((e.detector, e.machine) for e in evaluations):
+        g = [e for e in evaluations if (e.detector, e.machine) == (det, machine)]
+        delays = [e.delay_hours for e in g if e.delay_hours is not None]
+        rows.append({
+            "machine": machine,
+            "detector": det,
+            "runs": len(g),
+            "detected": sum(e.outcome == DETECTED for e in g),
+            "in_alarm_before_fault": sum(e.outcome == ALREADY_IN_ALARM for e in g),
+            "missed": sum(e.outcome == MISSED for e in g),
+            "median_delay_h": _median(delays),
+            "min_delay_h": round(min(delays), 1) if delays else None,
+            "max_delay_h": round(max(delays), 1) if delays else None,
+        })
+    return pd.DataFrame(rows).sort_values(["machine", "detector"]).reset_index(drop=True)

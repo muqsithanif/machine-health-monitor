@@ -1,4 +1,4 @@
-detector,faults_detected,mean_lead_time_h,mean_precision,mean_recall,false_alarms/week,transients_flagged
-EWMA control chart,4/4,226.3,0.987,0.708,5.86,0
-rolling z-score,4/4,-87.4,0.952,0.63,13.32,22
-Isolation Forest,3/4,-90.3,0.682,0.02,10.83,16
+detector,faults,detected,in_alarm_before_fault,missed,median_delay_h,mean_precision,mean_recall,false_alarms_per_week,transients_flagged
+rolling z-score,120,118,1,1,11.2,0.973,0.703,0.73,284
+EWMA control chart,120,120,0,0,55.1,0.988,0.729,0.76,10
+Isolation Forest,120,88,0,32,123.6,0.816,0.08,0.49,139

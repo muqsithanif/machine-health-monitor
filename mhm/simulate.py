@@ -1,9 +1,8 @@
 """Generate machine sensor data with known, injected degradation.
 
 Real run-to-failure datasets are scarce and their failure moments are often
-disputed. Simulating instead means the ground truth is exact — which is the
-only way to measure lead time honestly, because you have to know when the fault
-actually started.
+disputed. Simulating instead means the ground truth is exact — which
+makes the detection delay measurable: the moment the fault started is known.
 
 The degradation patterns follow how rotating machinery genuinely fails:
 
@@ -115,13 +114,14 @@ def generate_run(spec: RunSpec) -> pd.DataFrame:
     })
 
 
-def default_fleet() -> list[tuple[RunSpec, pd.DataFrame]]:
-    """A small fleet covering each failure mode plus a healthy control."""
+def default_fleet(replicate: int = 0) -> list[tuple[RunSpec, pd.DataFrame]]:
+    """Each failure mode plus a healthy control. Every replicate has its own seeds."""
+    s = 100 * replicate
     specs = [
-        RunSpec("pump-01 bearing wear", fault_type="bearing", severity=1.0, seed=1),
-        RunSpec("pump-02 bearing wear (mild)", fault_type="bearing", severity=0.55, seed=2),
-        RunSpec("fan-01 imbalance", fault_type="imbalance", severity=1.0, seed=3),
-        RunSpec("compressor-01 overheating", fault_type="overheat", severity=1.0, seed=4),
-        RunSpec("pump-03 healthy", fault_type="none", seed=5),
+        RunSpec("pump-01 bearing wear", fault_type="bearing", severity=1.0, seed=s + 1),
+        RunSpec("pump-02 bearing wear (mild)", fault_type="bearing", severity=0.55, seed=s + 2),
+        RunSpec("fan-01 imbalance", fault_type="imbalance", severity=1.0, seed=s + 3),
+        RunSpec("compressor-01 overheating", fault_type="overheat", severity=1.0, seed=s + 4),
+        RunSpec("pump-03 healthy", fault_type="none", seed=s + 5),
     ]
-    return [(s, generate_run(s)) for s in specs]
+    return [(spec, generate_run(spec)) for spec in specs]

@@ -1,10 +1,13 @@
-"""Run every detector over the whole fleet and write the comparison.
+"""Run every detector over the simulated fleet and write the comparison.
 
-    python scripts/run_study.py
+    python scripts/run_study.py --replicates 30
+
+The figures show replicate 0.
 """
 
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -17,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mhm.detectors import all_detectors  # noqa: E402
 from mhm.evaluate import (  # noqa: E402
+    by_machine,
     evaluate,
     leaderboard,
     summarise,
@@ -27,6 +31,7 @@ from mhm.simulate import HOURS_PER_SAMPLE, default_fleet  # noqa: E402
 
 RESULTS = Path(__file__).resolve().parent.parent / "results"
 TRAIN_FRACTION = 0.35
+REPLICATES = 30
 
 
 def plot_run(spec, raw, features, scored, path: Path) -> None:
@@ -70,33 +75,44 @@ def plot_run(spec, raw, features, scored, path: Path) -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--replicates", type=int, default=REPLICATES)
+    replicates = parser.parse_args().replicates
+
     RESULTS.mkdir(exist_ok=True)
-    evaluations = []
+    evaluations, replicate_of = [], []
 
-    for spec, raw in default_fleet():
-        features = build_features(raw)
-        scored = {}
+    for replicate in range(replicates):
+        for spec, raw in default_fleet(replicate):
+            features = build_features(raw)
+            scored = {}
 
-        for detector in all_detectors():
-            scores = detector.fit_score(features, TRAIN_FRACTION)
-            threshold = threshold_from_healthy(scores, TRAIN_FRACTION)
-            scored[detector.name] = (scores, threshold)
-            evaluations.append(
-                evaluate(detector.name, spec.name, scores, raw, threshold)
-            )
+            for detector in all_detectors():
+                scores = detector.fit_score(features, TRAIN_FRACTION)
+                threshold = threshold_from_healthy(scores, TRAIN_FRACTION)
+                scored[detector.name] = (scores, threshold)
+                evaluations.append(
+                    evaluate(detector.name, spec.name, scores, raw, threshold,
+                             commissioning=int(len(raw) * TRAIN_FRACTION))
+                )
+                replicate_of.append(replicate)
 
-        slug = spec.name.split()[0].replace("-", "_")
-        plot_run(spec, raw, features, scored, RESULTS / f"{slug}.png")
+            if replicate == 0:
+                slug = spec.name.split()[0].replace("-", "_")
+                plot_run(spec, raw, features, scored, RESULTS / f"{slug}.png")
 
-    detail = summarise(evaluations)
+    runs = summarise(evaluations)
+    runs.insert(0, "replicate", replicate_of)
+    detail = by_machine(evaluations)
     board = leaderboard(evaluations)
 
+    runs.to_csv(RESULTS / "runs.csv", index=False)
     detail.to_csv(RESULTS / "per_machine.csv", index=False)
     board.to_csv(RESULTS / "leaderboard.csv", index=False)
 
     print("\n=== per machine ===")
     print(detail.to_string(index=False))
-    print("\n=== leaderboard (mean across fleet) ===")
+    print("\n=== leaderboard ===")
     print(board.to_string(index=False))
     print(f"\nwritten to {RESULTS}")
     return 0
